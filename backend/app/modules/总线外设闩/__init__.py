@@ -5,10 +5,13 @@ import uuid
 from datetime import datetime, timezone
 
 from app.modules import 半截占线回滚 as 半截
+from app.modules import 续开凭证 as 续凭
 
 
 class 闩异常(Exception):
-    pass
+    def __init__(self, 消息: str, 错码: str = ""):
+        super().__init__(消息)
+        self.错码 = 错码
 
 
 def 现在() -> str:
@@ -74,13 +77,15 @@ CREATE TABLE IF NOT EXISTS 冲突账 (
 );
 """
     )
-    
+
     半截.初始化(c)
+    # 续开凭证独立载体 + 租约簿只读回执列迁移
+    续凭.初始化(c)
 
 
 def 演示复位(c) -> dict:
     初始化(c)
-    for t in ("半截账", "占线证", "冲突账", "会话廊", "租约簿", "外设册", "总线台", "板卡册"):
+    for t in ("续跑包账", "续凭审计", "续开凭证表", "半截账", "占线证", "冲突账", "会话廊", "租约簿", "外设册", "总线台", "板卡册"):
         c.execute(f"DELETE FROM {t}")
     ts = 现在()
     c.execute("INSERT INTO 板卡册(板号,名,入册时) VALUES(?,?,?)", ("板甲", "主控板甲", ts))
@@ -129,7 +134,7 @@ def 总览(c) -> dict:
     }
 
 
-def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
+def 开会话(c, 外设号: str, 幂等键: str = "", 续开凭证: str = "", 续跑包键: str = "") -> dict:
     p = c.execute("SELECT * FROM 外设册 WHERE 外设号=?", (外设号,)).fetchone()
     if not p:
         raise 闩异常("外设不存在")
@@ -145,7 +150,7 @@ def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
     if bus["冻结"] == "是":
         raise 闩异常("总线已冻结")
     if bus["占用态"] == "占用" and bus["持有租约"]:
-        
+
         问题 = 半截._核三联(c, p["总线键"])
         if not 问题:
             会话号 = 新号("会话")
@@ -160,9 +165,33 @@ def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
                 (冲突号, p["总线键"], 会话号, bus["持有租约"], "总线已占用", ts),
             )
             c.commit()
-            raise 闩异常("总线已占用")
+            raise 闩异常("总线已占用", 错码="总线已占用")
     try:
-        return 半截.占线(c, 外设号, 幂等键)
+        return 半截.占线(
+            c, 外设号, 幂等键,
+            凭证号=续开凭证 or "", 包键=续跑包键 or 幂等键 or "",
+        )
+    except 续凭.续凭异常 as e:
+        # 闸口/CAS 拒绝：失败事务整体回滚后，补一条终局拒绝审计+冲突账并提交，
+        # 保证败方留可核对痕迹；错码归一为 续开凭证空（跨席/过期/竞争在原因细分）。
+        c.rollback()
+        try:
+            闸口事件 = getattr(e, "事件", "") or ""
+            终局事件 = f"首开闸终局拒绝·{闸口事件}" if 闸口事件 else "首开闸终局拒绝"
+            续凭.记审计(
+                c, 终局事件, 错码=e.错码, 原因=e.原因,
+                凭证号=续开凭证 or "", 总线键=p["总线键"],
+                包键=续跑包键 or 幂等键 or "",
+                明细={"消息": str(e), "闸口事件": 闸口事件},
+            )
+            续凭._冲突留痕(
+                c, p["总线键"], e.错码,
+                f"续开拒:{续跑包键 or 幂等键 or 续开凭证 or '空'}",
+            )
+            c.commit()
+        except Exception:
+            c.rollback()
+        raise 闩异常(str(e), 错码=e.错码) from e
     except 半截.半截异常 as e:
         c.rollback()
         raise 闩异常(str(e)) from e
@@ -240,4 +269,5 @@ def 核证(c) -> dict:
             "SELECT COUNT(*) FROM 租约簿 WHERE 态='有效'"
         ).fetchone()[0],
         "半截数": c.execute("SELECT COUNT(*) FROM 半截账").fetchone()[0],
+        "续开凭证": 续凭.同屏(c),
     }

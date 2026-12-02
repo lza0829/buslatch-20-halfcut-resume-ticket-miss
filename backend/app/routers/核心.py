@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.db import 连接
@@ -9,6 +10,17 @@ api = APIRouter()
 
 def 行(r):
     return dict(r) if r is not None else None
+
+
+def _409(e: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": str(e),
+            "ok": False,
+            "错码": getattr(e, "错码", "") or "",
+        },
+    )
 
 
 @api.get("/健康")
@@ -90,15 +102,22 @@ def 列冲突():
 class 开会话入(BaseModel):
     外设号: str
     幂等键: str = ""
+    续开凭证: str = ""
+    凭证号: str = ""
 
 
 @api.post("/会话廊/开")
 def 开会话(body: 开会话入):
+    票 = body.续开凭证 or body.凭证号 or ""
     c = 连接()
     try:
-        return 总线外设闩.开会话(c, body.外设号, body.幂等键)
+        return 总线外设闩.开会话(
+            c, body.外设号, body.幂等键,
+            续开凭证=票,
+            续跑包键=body.幂等键,
+        )
     except 总线外设闩.闩异常 as e:
-        raise HTTPException(409, str(e)) from e
+        return _409(e)
     finally:
         c.close()
 
@@ -218,9 +237,138 @@ def 取核证_20(键: str | None = None):
         conn.close()
 
 
+@api.get("/续开凭证")
+def 续开凭证现场(键: str | None = None):
+    conn = 连接()
+    try:
+        return _bf_mod_20.查现场(conn, 键)
+    finally:
+        conn.close()
+
+
 @api.post("/核证/续开凭证/巡检")
 def 巡检核证_20(payload: dict | None = None):
-    return _bf_mod_20.巡检包(payload or {})
+    conn = 连接()
+    try:
+        return _bf_mod_20.巡检包(payload or {}, conn=conn)
+    finally:
+        conn.close()
+
+
+@api.post("/核证/续开凭证/重放")
+def 续凭重放_20(body: dict | None = None):
+    """抽证键 ticket-drain 可单独重放；halfcut-rollback 重放持票正袋。"""
+    键 = (body or {}).get("键", "ticket-drain")
+    conn = 连接()
+    try:
+        return _bf_mod_20.重放路径(conn, 键)
+    finally:
+        conn.close()
+
+
+class 续凭链入(BaseModel):
+    键: str = "全部"
+    停点: str = "租约已落"
+    外设号: str = "外设闪存"
+
+
+@api.post("/演示/续凭链")
+def 演示续凭链(body: 续凭链入):
+    conn = 连接()
+    try:
+        return _bf_mod_20.演示链(conn, body.键, body.停点, body.外设号)
+    finally:
+        conn.close()
+
+
+@api.post("/演示/续凭夹具")
+def 演示续凭夹具():
+    conn = 连接()
+    try:
+        结果 = _bf_mod_20.跑续凭夹具(conn)
+        return {"结果": 结果, "核对位": 总线外设闩.核证(conn)["核对位"]}
+    finally:
+        conn.close()
+
+
+class 抽证入(BaseModel):
+    凭证号: str = ""
+    总线键: str = ""
+
+
+@api.post("/续凭/抽证")
+def 续凭抽证(body: 抽证入):
+    conn = 连接()
+    try:
+        r = _bf_mod_20.抽证(conn, body.凭证号, body.总线键)
+        conn.commit()
+        return r
+    except _bf_mod_20.续凭异常 as e:
+        return _409(e)
+    finally:
+        conn.close()
+
+
+@api.post("/续开凭证/抽证")
+def 续凭抽证别名(body: 抽证入):
+    return 续凭抽证(body)
+
+
+class 作废入(BaseModel):
+    凭证号: str
+    理由: str = ""
+
+
+@api.post("/续凭/作废")
+def 续凭作废(body: 作废入):
+    conn = 连接()
+    try:
+        r = _bf_mod_20.作废凭证(conn, body.凭证号, body.理由)
+        conn.commit()
+        return r
+    except _bf_mod_20.续凭异常 as e:
+        return _409(e)
+    finally:
+        conn.close()
+
+
+class 续跑包入(BaseModel):
+    凭证号: str
+    包键: str = ""
+    外设号: str = "外设闪存"
+    幂等键: str = ""
+    路径键: str = ""
+    回滚世代: str = ""
+
+
+@api.post("/续凭/续跑")
+def 续跑包(body: 续跑包入):
+    try:
+        return _bf_mod_20.续跑包(
+            凭证号=body.凭证号, 包键=body.包键, 外设号=body.外设号,
+            幂等键=body.幂等键, 路径键=body.路径键, 回滚世代=body.回滚世代,
+        )
+    except _bf_mod_20.续凭异常 as e:
+        return _409(e)
+
+
+class 持证开入(BaseModel):
+    外设号: str = "外设闪存"
+    凭证号: str
+    幂等键: str = ""
+
+
+@api.post("/续开凭证/开")
+def 持证首开路由(body: 持证开入):
+    conn = 连接()
+    try:
+        return _bf_mod_20.持证首开(conn, body.外设号, body.凭证号, 幂等键=body.幂等键)
+    except 总线外设闩.闩异常 as e:
+        return _409(e)
+    except _bf_mod_20.续凭异常 as e:
+        return _409(e)
+    finally:
+        conn.close()
 
 
 def _bf_touch_20(conn=None, 键: str = ""):
